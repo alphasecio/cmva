@@ -39,13 +39,13 @@ Intentionally vulnerable app to demonstrate [CodeMender](https://cloud.google.co
 | `GCP_WIF_PROVIDER` | Full WIF provider resource name               | `projects/123456789/locations/global/workloadIdentityPools/github-actions/providers/github-oidc`  |
 | `GCP_SA_EMAIL`     | Service account email                         | `cm-ci-sa@my-project-id.iam.gserviceaccount.com`                                                  |
 
-3. Allow GitHub Actions to open PRs (**Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**).                                                                                                                   
-4. Run the `CodeMender CI/CD Guardrail` workflow (**Actions → CodeMender CI/CD Guardrail → Run workflow**).                                                                         
+5. Allow GitHub Actions to open PRs (**Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**).                                                                                                                   
+6. Run the `CodeMender CI/CD Guardrail` workflow (**Actions → CodeMender CI/CD Guardrail → Run workflow**).                                                                         
                                                                                                                                                                                        
 
 ## 🧠 Remarks
-- Leave the `main` branch untouched. Create a disposable `demo` branch for each live demo, and run the workflow against it.
-- Semgrep scans first, then CodeMender. Both reports appear on the run's **Summary** page and under **Security → Code scanning** (filter by `branch:demo`). Semgrep catches the pattern-based flaws; only CodeMender catches the semantic authorization flaws.
-- Optionally, update the `finding_match` workflow input to select which finding to verify (default: `SQL Injection`).
-- The first run finds vulnerabilities, verifies the selected one, fixes it, and opens a remediation PR, but fails the security gate. Once the PR is merged, the workflow re-runs, clears the security gate, and the alert closes in Code scanning.
-- That's the whole thing — fork, set up WIF, add secrets, enable Actions, run the workflow.     
+- Keep `main` untouched. Create a disposable `demo` branch for each live demo and run the workflow against it.
+- Optionally, set the `finding_match` input to choose which finding to verify (default: `SQL Injection`).
+- The first run finds vulnerabilities, verifies the selected one with a sandboxed exploit, fixes it, opens a PR, and fails the security gate. Merging the PR re-runs the workflow and clears the gate. If verification is inconclusive, re-run.
+- Semgrep and CodeMender summaries appear side by side on the run's **Summary** page. Semgrep catches the pattern-based flaws; only CodeMender catches the semantic authorization flaws.
+- CodeMender findings also appear under **Security → Code scanning** (filter by `branch:demo`), and each run attaches an interactive HTML report.
