@@ -158,7 +158,7 @@ jobs:
           FID: ${{ steps.select.outputs.finding_id }}
         run: |
           set -uo pipefail
-          ( cd "$SCAN_PATH" && cm verify "$FID" -y --bypass-warning --duration "$VERIFY_DURATION" ) \
+          ( cd "$SCAN_PATH" && cm verify "$FID" -y --sandbox=false --allow-all-paths --allow-all-commands --bypass-warning --duration "$VERIFY_DURATION" ) \
             2>&1 | tee "$RUNNER_TEMP/verify.log"
           STATUS="$(cm report "$FID" -f json 2>/dev/null | jq -r 'if type == "array" then .[0].status else .status end // empty' 2>/dev/null || true)"
           echo "Verify status: ${STATUS:-unknown}"
