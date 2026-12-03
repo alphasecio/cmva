@@ -17,8 +17,8 @@ env:
   CM_DL_REPO: codemender-cli-production
   CM_DL_VERSION: stable
   CM_ASSET_ZIP: cm-linux-amd64.zip
-  PER_VERIFY_TIMEOUT: "900"
-  PER_FIX_TIMEOUT: "900"
+  VERIFY_DURATION: 10m
+  FIX_DURATION: 10m
 
 permissions:
   contents: write
@@ -35,14 +35,14 @@ jobs:
       TARGET_BRANCH: ${{ github.event.pull_request.base.ref || github.ref_name }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ env.TARGET_BRANCH }}
 
       - name: Resolve scan commit
         id: scan_ref
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-        
+
       - name: Setup Python
         uses: actions/setup-python@v6
         with:
@@ -52,11 +52,11 @@ jobs:
         run: pip install -r app/requirements.txt
 
       - name: Install Semgrep OSS
-        run: pip install semgrep==1.177.0
- 
+        run: pip install semgrep==1.187.0
+
       - name: Run Semgrep scan (static analysis)
-        run: semgrep scan --config auto --json-output="$RUNNER_TEMP/semgrep-report.json" --sarif-output="$RUNNER_TEMP/semgrep.sarif" "$SCAN_PATH" || true
-        
+        run: semgrep scan --config auto --json-output="$RUNNER_TEMP/semgrep-report.json" "$SCAN_PATH" || true
+
       - name: Publish Semgrep summary
         if: always()
         run: |
@@ -81,23 +81,6 @@ jobs:
             jq -r '.results[] | "| `\(.check_id)` | \(.extra.severity) | `\(.path):\(.start.line)` | \(.extra.message | gsub("\\|"; "\\|") | gsub("\n"; " ") | if length > 80 then .[0:80] + "…" else . end) |"' "$RUNNER_TEMP/semgrep-report.json"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Semgrep JSON report
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: semgrep-report
-          path: ${{ runner.temp }}/semgrep-report.json
-          if-no-files-found: warn
-
-      - name: Upload Semgrep SARIF report
-        if: always()
-        uses: github/codeql-action/upload-sarif@v4
-        with:
-          sarif_file: ${{ runner.temp }}/semgrep.sarif
-          category: semgrep
-          ref: refs/heads/${{ env.TARGET_BRANCH }}
-          sha: ${{ steps.scan_ref.outputs.sha }}
- 
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v3
         with:
@@ -117,7 +100,10 @@ jobs:
           echo "$RUNNER_TEMP/cmbin" >> "$GITHUB_PATH"
 
       - name: Initialize CodeMender workspace (cm init)
-        run: cm init -y 2>/dev/null || cm init 2>/dev/null || true
+        run: cm init -y || cm init
+
+      - name: Check CodeMender health (cm health)
+        run: cm health
 
       - name: Run CodeMender scan (cm find)
         run: cm find "$SCAN_PATH" -y 2>&1 | tee "$RUNNER_TEMP/find.log"
@@ -125,44 +111,17 @@ jobs:
       - name: Generate CodeMender reports (cm report)
         if: always()
         run: |
-          cm report -f json > "$RUNNER_TEMP/codemender-report.json" || true
           cm report -f sarif > "$RUNNER_TEMP/codemender.sarif" || true
+          cm report -f html || true
+          cp "$HOME/.codemender/reports/report.html" "$RUNNER_TEMP/codemender-report.html" || true
           cm report -f md >> "$GITHUB_STEP_SUMMARY" || true
 
-      - name: Clean up CodeMender SARIF
+      - name: Upload CodeMender HTML report
         if: always()
-        run: |
-          jq --slurpfile rep "$RUNNER_TEMP/codemender-report.json" '
-            ($rep[0] | map({key: ((.file_path | ltrimstr($ENV.GITHUB_WORKSPACE + "/")) + ":" + (.start_line | tostring)), value: .}) | from_entries) as $idx
-            | {"CRITICAL": "9.5", "HIGH": "8.0", "MEDIUM": "5.5", "LOW": "3.0"} as $score
-            | .runs[0].results |= (map(
-                .locations[0].physicalLocation as $loc
-                | ($loc.artifactLocation.uri + ":" + ($loc.region.startLine | tostring)) as $key
-                | $idx[$key] as $f
-                | (if $f then $f.title else (.message.text | split("\n")[0] | sub(":[^:]*Source:.*$"; "")) end) as $title
-                | (.ruleId | split(":")[0]) as $cwe
-                | .ruleId = ($cwe + "/" + ($title | ascii_downcase | gsub("[^a-z0-9]+"; "-") | ltrimstr("-") | rtrimstr("-")))
-                | .message.text = (if $f then $f.analysis else .message.text end)
-                | .properties = {title: $title, severity: ($f.severity // "MEDIUM"), key: $key}
-              ) | unique_by(.properties.key))
-            | .runs[0].tool.driver.rules = ([.runs[0].results[] | {
-                id: .ruleId,
-                name: .properties.title,
-                shortDescription: {text: .properties.title},
-                helpUri: ("https://cwe.mitre.org/data/definitions/" + (.ruleId | split("/")[0] | ltrimstr("CWE-")) + ".html"),
-                properties: {tags: ["security", (.ruleId | split("/")[0])], "security-severity": ($score[.properties.severity] // "5.5")}
-              }] | unique_by(.id))
-            | .runs[0].results |= map(del(.properties))
-          ' "$RUNNER_TEMP/codemender.sarif" > "$RUNNER_TEMP/codemender.clean.sarif" \
-            && mv "$RUNNER_TEMP/codemender.clean.sarif" "$RUNNER_TEMP/codemender.sarif" || true
-      
-      - name: Upload CodeMender JSON report
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
-          name: codemender-report
-          path: ${{ runner.temp }}/codemender-report.json
+          path: ${{ runner.temp }}/codemender-report.html
+          archive: false
           if-no-files-found: warn
 
       - name: Upload CodeMender SARIF report
@@ -195,26 +154,25 @@ jobs:
       - name: Verify CodeMender finding (cm verify)
         id: verify
         if: steps.select.outputs.found == 'true'
+        env:
+          FID: ${{ steps.select.outputs.finding_id }}
         run: |
           set -uo pipefail
-          FID="${{ steps.select.outputs.finding_id }}"
-          cm session list 2>/dev/null | awk '/RUNNING/{print $1}' | while read -r s; do [ -n "$s" ] && cm session cancel "$s" >/dev/null 2>&1 || true; done || true
-          ( cd "$SCAN_PATH" && timeout "$PER_VERIFY_TIMEOUT" cm verify "$FID" -y --sandbox=false --allow-all-paths --allow-all-commands --bypass-warning ) \
+          ( cd "$SCAN_PATH" && cm verify "$FID" -y --bypass-warning --duration "$VERIFY_DURATION" ) \
             2>&1 | tee "$RUNNER_TEMP/verify.log"
-          if grep -q "DISMISSED" "$RUNNER_TEMP/verify.log"; then
-            echo "dismissed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "dismissed=false" >> "$GITHUB_OUTPUT"
-          fi
+          STATUS="$(cm report "$FID" -f json 2>/dev/null | jq -r 'if type == "array" then .[0].status else .status end // empty' 2>/dev/null || true)"
+          echo "Verify status: ${STATUS:-unknown}"
+          echo "verified=$([ "$STATUS" = "VERIFIED" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "dismissed=$([ "$STATUS" = "DISMISSED" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - name: Fix CodeMender finding (cm fix)
         id: fix
-        if: steps.verify.outputs.dismissed == 'false'
+        if: steps.verify.outputs.verified == 'true'
+        env:
+          FID: ${{ steps.select.outputs.finding_id }}
         run: |
           set -uo pipefail
-          FID="${{ steps.select.outputs.finding_id }}"
-          cm session list 2>/dev/null | awk '/RUNNING/{print $1}' | while read -r s; do [ -n "$s" ] && cm session cancel "$s" >/dev/null 2>&1 || true; done || true
-          ( cd "$SCAN_PATH" && timeout "$PER_FIX_TIMEOUT" cm fix "$FID" -y --sandbox=false --allow-all-paths --allow-all-commands --bypass-warning ) \
+          ( cd "$SCAN_PATH" && cm fix "$FID" -y --bypass-warning --duration "$FIX_DURATION" ) \
             2>&1 | tee "$RUNNER_TEMP/fix.log"
           cm report "$FID" -f md > "$RUNNER_TEMP/cm-fix-report.md" || true
 
@@ -223,9 +181,9 @@ jobs:
         if: steps.fix.outcome == 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FID: ${{ steps.select.outputs.finding_id }}
         run: |
           set -uo pipefail
-          FID="${{ steps.select.outputs.finding_id }}"
           git add -u
           if git diff --cached --quiet; then
             echo "No code changes — nothing to open a PR for."
@@ -257,9 +215,15 @@ jobs:
         run: |
           if [ "${{ steps.select.outputs.found }}" = "false" ]; then
             echo "Target finding no longer present — already resolved. ✅"
+          elif [ -z "${{ steps.select.outputs.found }}" ]; then
+            echo "::error::Pipeline did not reach verification — see the earlier failed step."
+            exit 1
           elif [ "${{ steps.verify.outputs.dismissed }}" = "true" ]; then
             echo "Finding dismissed by verify — false positive."
+          elif [ "${{ steps.verify.outputs.verified }}" = "true" ]; then
+            echo "::error::Finding verified as exploitable — still blocking until the fix is merged."
+            exit 1
           else
-            echo "::error::Finding not dismissed by verify — still blocking."
+            echo "::error::Verification inconclusive — see the verify step log."
             exit 1
           fi
